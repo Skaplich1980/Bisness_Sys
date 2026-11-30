@@ -207,7 +207,30 @@ def test_duplicates_merged_count() -> None:
     assert res["stats"]["erp_fetched"] == 0
 
 
-# ---------- Фильтр мелких клиентов (amount < MIN_CLIENT_AMOUNT) ----------
+# ---------- Контакт в 3 записях одного человека НЕ служебный ----------
+def test_contact_in_three_records_of_one_person_is_personal() -> None:
+    # X встречается в 3 записях, но две (R1, R2) связаны другим телефоном P1
+    # (частота 2, «безопасный»), значит все 3 записи одного человека.
+    # После DSU-прохода 1 X попадает в 2 группы (< 3) → персональный контакт,
+    # и он сливает все 3 записи в один клиент (в старом алгоритме X был
+    # служебным из-за частоты 3 по записям — регрессионный тест).
+    crm = [
+        crm_item("R1", "Person", "+79050000001", "x@y.ru", amount=100, updated="2026-01-01T00:00:00Z"),
+        crm_item("R2", "Person", "+79050000001", "x@y.ru", amount=100, updated="2026-01-02T00:00:00Z"),
+        crm_item("R3", "Person", "+79050000002", "x@y.ru", amount=100, updated="2026-01-03T00:00:00Z"),
+    ]
+    res = _aggregate(crm, [])
+    assert res["stats"]["unique_clients"] == 1
+    assert res["stats"]["duplicates_merged"] == 2  # 3 записи -> 1 клиент
+    c = res["clients"][0]
+    # x@y.ru НЕ вычищен как служебный — остался в итоговых контактах
+    assert c["emails"] == ["x@y.ru"]
+    assert c["phones"] == ["+79050000001", "+79050000002"]
+    assert c["amount"] == 300
+    assert c["name"] == "Person"
+
+
+# ---------- Компонент с суммой 150 не попадает в clients[], но учтён в merged ----------
 def test_small_component_excluded_but_counted_in_merged() -> None:
     # Компонент «мелкий» суммарно 150 (< 200) → НЕ в clients[], но учтён в
     # duplicates_merged (считается ДО фильтра). Компонент «крупный» 400 → в clients[].

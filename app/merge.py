@@ -3,10 +3,15 @@
 Подход:
 1. Запись нормализуется (телефоны/почта, сумма, дата).
 2. Дроп: CRM-спам и любые записи без ни одного валидного контакта.
-3. Служебные контакты (встречаются в >= 3 разных записях) исключаются
-   из объединения и из итоговых списков.
-4. DSU (union-find) по оставшимся неслужебным контактам, в т.ч. CRM <-> ERP.
+3. Служебные контакты определяются в ДВА прохода: служебный = контакт,
+   связывающий >= 3 РАЗНЫХ клиентов (групп DSU), а не 3+ записей.
+   Контакт в 3 записях одного человека — его дубли, не служебный.
+   - проход 1: DSU по «безопасным» контактам (частота <= 2, заведомо дубли);
+   - шаг 3:   контакт, попадающий в >= 3 разных групп DSU-1, → служебный;
+   - шаг 4:   служебные удаляются, DSU пересобирается с нуля по остатку.
+4. DSU (union-find) по неслужебным контактам, в т.ч. CRM <-> ERP.
 5. Агрегация: имя из самой свежей записи, суммы, отсортированные контакты.
+6. Фильтр мелких клиентов: amount < MIN_CLIENT_AMOUNT не попадают в clients[].
 """
 
 import asyncio
@@ -19,7 +24,8 @@ import httpx
 CRM_BASE_URL: str = "https://test.ooobs.ru/api/v3/crm"
 ERP_BASE_URL: str = "https://test.ooobs.ru/api/v3/erp"
 
-# Порог, с которого контакт считается служебным
+# Служебный контакт — тот, который связывает >= 3 РАЗНЫХ клиентов (групп DSU),
+# а не просто встречается в 3+ записях (дубли одного человека — не служебные)
 SERVICE_CONTACT_THRESHOLD: int = 3
 
 # Клиенты с итоговой суммой меньше этого порога не попадают в clients[]
@@ -191,15 +197,30 @@ def _aggregate(crm_items: list[dict], erp_items: list[dict]) -> dict:
     ]
     dropped_count: int = len(records) - len(kept)
 
-    # Служебные контакты: встречаются в >= 3 разных записях после дропа
+    # Служебные контакты определяются в ДВА ПРОХОДА по DSU, чтобы порог >= 3
+    # считать по РАЗНЫМ клиентам (группам), а не по записям: контакт в 3
+    # записях одного человека — это его дубли, а не служебный контакт.
+
+    # Шаг 1: частота каждого контакта по записям (после дропа)
     contact_records: dict[str, set[int]] = {}
     for idx, rec in enumerate(kept):
         for contact in rec["phones"] | rec["emails"]:
             contact_records.setdefault(contact, set()).add(idx)
+
+    # Шаг 2: DSU-проход 1 — объединяем только «безопасными» контактами
+    # (частота <= 2, заведомо дубли одного человека)
+    dsu1: _UnionFind = _UnionFind(len(kept))
+    for contact, idxs in contact_records.items():
+        if len(idxs) <= SERVICE_CONTACT_THRESHOLD - 1:
+            members: list[int] = sorted(idxs)
+            for member in members[1:]:
+                dsu1.union(members[0], member)
+
+    # Шаг 3: контактом в >= 3 РАЗНЫХ группах (корнях DSU-1) → служебный
     service_contacts: set[str] = {
         contact
         for contact, idxs in contact_records.items()
-        if len(idxs) >= SERVICE_CONTACT_THRESHOLD
+        if len({dsu1.find(i) for i in idxs}) >= SERVICE_CONTACT_THRESHOLD
     }
     # Удаляем служебные из всех записей; запись, оставшаяся без контактов,
     # не дропается — остаётся клиентом с пустыми списками
@@ -207,7 +228,7 @@ def _aggregate(crm_items: list[dict], erp_items: list[dict]) -> dict:
         rec["phones"] -= service_contacts
         rec["emails"] -= service_contacts
 
-    # DSU: по каждому неслужебному контакту объединяем все записи, содержащие его
+    # Шаг 4: пересобираем DSU с нуля по всем оставшимся контактам
     dsu: _UnionFind = _UnionFind(len(kept))
     by_contact: dict[str, list[int]] = {}
     for idx, rec in enumerate(kept):
