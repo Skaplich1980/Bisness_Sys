@@ -3,5 +3,8 @@ __pycache__/
 .env
 *.db
 data/*.db
+data/*.json
+scripts/
 .pytest_cache/
 .ruff_cache/
+.idea/
