@@ -22,6 +22,10 @@ ERP_BASE_URL: str = "https://test.ooobs.ru/api/v3/erp"
 # Порог, с которого контакт считается служебным
 SERVICE_CONTACT_THRESHOLD: int = 3
 
+# Клиенты с итоговой суммой меньше этого порога не попадают в clients[]
+# (фильтр применяется ПОСЛЕ объединения; duplicates_merged считается до него)
+MIN_CLIENT_AMOUNT: float = 200
+
 # Backoff для retry: 3 повторные попытки, задержки 1s/2s/4s
 _RETRY_DELAYS: tuple[int, ...] = (1, 2, 4)
 
@@ -247,13 +251,21 @@ def _aggregate(crm_items: list[dict], erp_items: list[dict]) -> dict:
     # Детерминизм: сортировка по (name, phones, emails)
     clients.sort(key=lambda c: (c["name"], c["phones"], c["emails"]))
 
+    # Число компонентов ДО фильтра мелочёвки — для duplicates_merged
+    components_before_filter: int = len(clients)
+
+    # Фильтр мелочёвки: клиенты с итоговой суммой < MIN_CLIENT_AMOUNT не
+    # включаются в clients[]; это НЕ дроп, а post-merge фильтр (records_dropped
+    # не меняется, duplicates_merged считается до фильтра)
+    clients = [c for c in clients if c["amount"] >= MIN_CLIENT_AMOUNT]
+
     return {
         "clients": clients,
         "stats": {
             "crm_fetched": len(crm_items),
             "erp_fetched": len(erp_items),
             "records_dropped": dropped_count,
-            "duplicates_merged": len(kept) - len(clients),
+            "duplicates_merged": len(kept) - components_before_filter,
             "unique_clients": len(clients),
         },
     }
